@@ -1,0 +1,505 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pi-ETF-Advisor — 影子账本 + AI 策略智囊</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    .profit-positive { color: #ef4444; }
+    .profit-negative { color: #22c55e; }
+    .price-na { color: #9ca3af; font-style: italic; }
+  </style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+  <div id="app">
+
+    <!-- ========== 顶部导航栏 ========== -->
+    <header class="bg-white shadow-sm border-b border-gray-200 sticky top-0 z-10">
+      <div class="max-w-6xl mx-auto px-4 py-3 flex items-center justify-between">
+        <h1 class="text-xl font-bold text-gray-800">📊 Pi-ETF-Advisor</h1>
+        <div class="flex items-center gap-4 text-sm">
+          <!-- 现金余额（可编辑） -->
+          <span class="text-gray-500">
+            现金余额：
+            <strong v-if="!editingCash" class="text-lg text-blue-600 cursor-pointer hover:underline"
+                    @click="startEditCash" title="点击修改">
+              ¥{{ account.cash_balance?.toLocaleString?.() || account.cash_balance || '0' }}
+            </strong>
+            <span v-else class="inline-flex items-center gap-1">
+              <input ref="cashInput" v-model.number="cashEditValue" type="number" step="0.01"
+                     class="w-28 border rounded px-2 py-0.5 text-lg text-blue-600"
+                     @keyup.enter="saveCash" @keyup.escape="cancelEditCash" />
+              <button @click="saveCash" class="text-green-600 font-bold">✓</button>
+              <button @click="cancelEditCash" class="text-red-400">✕</button>
+            </span>
+          </span>
+          <button @click="refreshPortfolio"
+                  :disabled="loading"
+                  class="px-4 py-1.5 bg-gray-200 text-gray-700 rounded-lg hover:bg-gray-300 disabled:opacity-50 transition text-xs">
+            🔄 刷新持仓
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-6xl mx-auto px-4 py-6 space-y-6">
+
+      <!-- ========== Tab 切换 ========== -->
+      <nav class="flex gap-2 border-b border-gray-200 pb-2">
+        <button v-for="tab in tabs" :key="tab.key"
+          @click="switchTab(tab.key)"
+          :class="['px-4 py-2 rounded-t-lg text-sm font-medium transition',
+            activeTab === tab.key
+              ? 'bg-white text-blue-600 border border-b-white -mb-px'
+              : 'text-gray-500 hover:text-gray-700']">
+          {{ tab.label }}
+        </button>
+      </nav>
+
+      <!-- ========== Tab 1: AI 建议（手动触发） ========== -->
+      <section v-show="activeTab === 'advice'" class="space-y-4">
+        <!-- 触发按钮 -->
+        <div class="text-center py-8" v-if="!aiLoaded && !aiLoading">
+          <p class="text-gray-400 mb-4">点击下方按钮，AI 将分析当前持仓与最新资讯，给出操作建议</p>
+          <button @click="fetchAdvice"
+                  class="px-8 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition font-semibold text-lg shadow-lg">
+            🧠 获取 AI 操作建议
+          </button>
+          <p class="text-xs text-gray-400 mt-2">每次调用消耗 API Token</p>
+        </div>
+
+        <!-- 加载中 -->
+        <div v-if="aiLoading" class="text-center py-12">
+          <div class="inline-block animate-spin text-4xl">⏳</div>
+          <p class="text-gray-500 mt-2">AI 正在分析市场数据与最新资讯...</p>
+        </div>
+
+        <!-- 摘要 -->
+        <div v-if="aiLoaded && advice.summary" class="bg-white rounded-xl shadow p-4 border-l-4 border-blue-500">
+          <h3 class="font-semibold text-gray-700 mb-1">🧠 AI 今日思路</h3>
+          <p class="text-gray-600 text-sm whitespace-pre-line">{{ advice.summary }}</p>
+        </div>
+
+        <!-- 买入建议 -->
+        <div v-if="aiLoaded && advice.buy_advices?.length" class="bg-white rounded-xl shadow p-4">
+          <h3 class="font-semibold text-red-600 mb-3">📈 买入建议</h3>
+          <div v-for="b in advice.buy_advices" :key="b.code"
+               class="flex items-center justify-between py-2 border-b last:border-0">
+            <div>
+              <span class="font-mono font-bold text-gray-800">{{ b.code }}</span>
+              <span class="text-sm text-gray-500 ml-2">分配 {{ (b.allocate_cash_ratio * 100).toFixed(0) }}% 现金</span>
+            </div>
+            <span class="text-xs text-gray-500 max-w-xs text-right">{{ b.reason }}</span>
+          </div>
+        </div>
+
+        <!-- 卖出建议 -->
+        <div v-if="aiLoaded && advice.sell_advices?.length" class="bg-white rounded-xl shadow p-4">
+          <h3 class="font-semibold text-green-600 mb-3">📉 卖出建议</h3>
+          <div v-for="s in advice.sell_advices" :key="s.lot_id"
+               class="flex items-center justify-between py-2 border-b last:border-0">
+            <div>
+              <span class="font-mono font-bold text-gray-800">{{ s.code }}</span>
+              <span class="text-sm text-gray-500 ml-2">
+                批次 #{{ s.lot_id }}，卖出 {{ (s.sell_qty_ratio * 100).toFixed(0) }}%
+              </span>
+            </div>
+            <span class="text-xs text-gray-500 max-w-xs text-right">{{ s.reason }}</span>
+          </div>
+        </div>
+
+        <!-- 建议为"观望" -->
+        <div v-if="aiLoaded && !advice.buy_advices?.length && !advice.sell_advices?.length && advice.summary"
+             class="text-center py-8 text-gray-400">
+          💤 {{ advice.summary || 'AI 建议当前保持观望' }}
+        </div>
+
+        <!-- 重新分析 -->
+        <div v-if="aiLoaded" class="text-center">
+          <button @click="fetchAdvice"
+                  class="px-6 py-2 bg-blue-100 text-blue-700 rounded-lg hover:bg-blue-200 transition text-sm">
+            🔄 重新分析
+          </button>
+        </div>
+      </section>
+
+      <!-- ========== Tab 2: 持仓明细 ========== -->
+      <section v-show="activeTab === 'portfolio'" class="space-y-4">
+        <div class="grid grid-cols-3 gap-4">
+          <div class="bg-white rounded-xl shadow p-4 text-center">
+            <p class="text-xs text-gray-500">总市值</p>
+            <p class="text-lg font-bold">¥{{ fmtNum(portfolio.total_market_value) }}</p>
+          </div>
+          <div class="bg-white rounded-xl shadow p-4 text-center">
+            <p class="text-xs text-gray-500">盈利批次</p>
+            <p class="text-lg font-bold text-red-500">{{ portfolio.profitable_lots?.length || 0 }}</p>
+          </div>
+          <div class="bg-white rounded-xl shadow p-4 text-center">
+            <p class="text-xs text-gray-500">锁死批次</p>
+            <p class="text-lg font-bold text-gray-400">{{ portfolio.locked_lots?.length || 0 }}</p>
+          </div>
+        </div>
+
+        <!-- 盈利批次 -->
+        <div class="bg-white rounded-xl shadow p-4">
+          <h3 class="font-semibold text-red-600 mb-3">✅ 可卖出（盈利批次）</h3>
+          <div v-if="!portfolio.profitable_lots?.length" class="text-sm text-gray-400">暂无盈利批次</div>
+          <table v-else class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-gray-500 border-b">
+                <th class="pb-2">批次</th><th class="pb-2">代码</th><th class="pb-2">名称</th>
+                <th class="pb-2">买入价</th><th class="pb-2">现价</th><th class="pb-2">持仓</th><th class="pb-2">盈亏</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="lot in portfolio.profitable_lots" :key="lot.lot_id" class="border-b last:border-0">
+                <td class="py-2">#{{ lot.lot_id }}</td>
+                <td class="font-mono font-bold">{{ lot.etf_code }}</td>
+                <td>{{ lot.etf_name }}</td>
+                <td>¥{{ lot.buy_price }}</td>
+                <td>{{ priceCell(lot.current_price) }}</td>
+                <td>{{ lot.remaining_quantity }}股</td>
+                <td class="profit-positive font-bold">+{{ lot.profit_rate }}%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 锁死批次 -->
+        <div class="bg-white rounded-xl shadow p-4">
+          <h3 class="font-semibold text-gray-500 mb-3">🔒 锁死（亏损批次 — 不可卖出）</h3>
+          <div v-if="!portfolio.locked_lots?.length" class="text-sm text-gray-400">暂无被套批次 🎉</div>
+          <table v-else class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-gray-500 border-b">
+                <th class="pb-2">批次</th><th class="pb-2">代码</th><th class="pb-2">名称</th>
+                <th class="pb-2">买入价</th><th class="pb-2">现价</th><th class="pb-2">持仓</th><th class="pb-2">亏损</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="lot in portfolio.locked_lots" :key="lot.lot_id" class="border-b last:border-0">
+                <td class="py-2">#{{ lot.lot_id }}</td>
+                <td class="font-mono font-bold">{{ lot.etf_code }}</td>
+                <td>{{ lot.etf_name }}</td>
+                <td>¥{{ lot.buy_price }}</td>
+                <td>{{ priceCell(lot.current_price) }}</td>
+                <td>{{ lot.remaining_quantity }}股</td>
+                <td class="profit-negative font-bold">{{ lot.profit_rate != null ? lot.profit_rate + '%' : '--' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="text-xs text-gray-400 mt-3">
+            💡 现价显示 <span class="price-na">--</span> 表示 akshare 暂未返回数据（可能市场已收盘或网络问题），刷新页面重试。
+          </p>
+        </div>
+      </section>
+
+      <!-- ========== Tab 3: 手动入账 ========== -->
+      <section v-show="activeTab === 'book'" class="max-w-lg mx-auto space-y-4">
+        <div class="bg-white rounded-xl shadow p-6">
+          <h3 class="font-semibold text-gray-700 mb-4">📝 手动入账（券商操作后记录）</h3>
+          <form @submit.prevent="submitBookTrade" class="space-y-3">
+            <div>
+              <label class="text-sm text-gray-500">操作类型</label>
+              <select v-model="bookForm.action_type" class="w-full border rounded-lg px-3 py-2 text-sm">
+                <option value="BUY">买入 BUY</option>
+                <option value="SELL">卖出 SELL</option>
+              </select>
+            </div>
+            <div>
+              <label class="text-sm text-gray-500">基金名称</label>
+              <select v-model="bookForm.selectedEtf"
+                      class="w-full border rounded-lg px-3 py-2 text-sm"
+                      @change="onEtfSelect">
+                <option value="">-- 请选择 --</option>
+                <option v-for="etf in etfWhitelist" :key="etf.code" :value="etf.code">
+                  {{ etf.code }} — {{ etf.name }}
+                </option>
+              </select>
+            </div>
+            <div class="grid grid-cols-2 gap-3">
+              <div>
+                <label class="text-sm text-gray-500">成交价格</label>
+                <input v-model.number="bookForm.price" type="number" step="0.001"
+                       placeholder="如 3.850"
+                       class="w-full border rounded-lg px-3 py-2 text-sm" />
+              </div>
+              <div>
+                <label class="text-sm text-gray-500">成交数量（股）</label>
+                <input v-model.number="bookForm.quantity" type="number"
+                       placeholder="如 1000"
+                       class="w-full border rounded-lg px-3 py-2 text-sm" />
+              </div>
+            </div>
+            <div>
+              <label class="text-sm text-gray-500">备注 / 理由</label>
+              <input v-model="bookForm.reason" placeholder="可选" class="w-full border rounded-lg px-3 py-2 text-sm" />
+            </div>
+            <button type="submit" :disabled="bookLoading"
+              class="w-full py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 transition">
+              {{ bookLoading ? '提交中...' : '✅ 确认入账' }}
+            </button>
+          </form>
+          <p v-if="bookMessage" class="mt-3 text-sm text-center"
+             :class="bookError ? 'text-red-500' : 'text-green-600'">
+            {{ bookMessage }}
+          </p>
+        </div>
+      </section>
+
+      <!-- ========== Tab 4: 操作历史 ========== -->
+      <section v-show="activeTab === 'history'" class="space-y-4">
+        <div class="bg-white rounded-xl shadow p-4">
+          <h3 class="font-semibold text-gray-700 mb-3">📜 最近操作记录</h3>
+          <div v-if="!history.length" class="text-sm text-gray-400">暂无记录</div>
+          <table v-else class="w-full text-sm">
+            <thead>
+              <tr class="text-left text-gray-500 border-b">
+                <th class="pb-2">时间</th><th class="pb-2">类型</th><th class="pb-2">代码</th>
+                <th class="pb-2">价格</th><th class="pb-2">数量</th><th class="pb-2">理由</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="h in history" :key="h.id" class="border-b last:border-0">
+                <td class="py-2 text-xs">{{ formatDate(h.date) }}</td>
+                <td>
+                  <span :class="h.action_type === 'BUY' ? 'text-red-600 font-bold' : 'text-green-600 font-bold'">
+                    {{ h.action_type }}
+                  </span>
+                </td>
+                <td class="font-mono">{{ h.etf_code }}</td>
+                <td>¥{{ h.price }}</td>
+                <td>{{ h.quantity }}</td>
+                <td class="text-xs text-gray-400 max-w-[200px] truncate">{{ h.reason || '--' }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+    </main>
+
+    <footer class="text-center py-6 text-xs text-gray-400">
+      Pi-ETF-Advisor v0.1.0 — 部署在树莓派上的影子账本 & AI 策略智囊
+    </footer>
+  </div>
+
+  <script>
+    const { createApp, ref, reactive, onMounted, nextTick } = Vue;
+
+    createApp({
+      setup() {
+        // ---- Tab ----
+        const activeTab = ref('advice');
+        const tabs = [
+          { key: 'advice', label: '🧠 AI 建议' },
+          { key: 'portfolio', label: '📊 持仓明细' },
+          { key: 'book', label: '📝 手动入账' },
+          { key: 'history', label: '📜 操作历史' },
+        ];
+
+        // ---- 状态 ----
+        const loading = ref(false);
+        const aiLoading = ref(false);
+        const aiLoaded = ref(false);
+        const account = ref({ cash_balance: 0 });
+        const portfolio = ref({ profitable_lots: [], locked_lots: [], total_market_value: 0 });
+        const advice = ref({ buy_advices: [], sell_advices: [], summary: '' });
+        const history = ref([]);
+        const etfWhitelist = ref([]);
+
+        // 现金编辑
+        const editingCash = ref(false);
+        const cashEditValue = ref(0);
+        const cashInput = ref(null);
+
+        // 入账表单
+        const bookForm = reactive({
+          action_type: 'BUY',
+          selectedEtf: '',
+          price: null,
+          quantity: null,
+          reason: '',
+        });
+        const bookLoading = ref(false);
+        const bookMessage = ref('');
+        const bookError = ref(false);
+
+        const API = '/api';
+
+        // ---- ETF 下拉框 ----
+        async function fetchWhitelist() {
+          try {
+            const res = await fetch(`${API}/trade/whitelist`);
+            etfWhitelist.value = await res.json();
+          } catch (e) { console.error('获取白名单失败', e); }
+        }
+
+        function onEtfSelect() {}  // 下拉选择事件（占位）
+
+        // ---- API 调用 ----
+        async function fetchAccount() {
+          try {
+            const res = await fetch(`${API}/account/`);
+            account.value = await res.json();
+          } catch (e) { console.error('获取账户失败', e); }
+        }
+
+        async function fetchPortfolio() {
+          try {
+            const res = await fetch(`${API}/ai/portfolio`);
+            portfolio.value = await res.json();
+          } catch (e) { console.error('获取资产快照失败', e); }
+        }
+
+        async function fetchAdvice() {
+          aiLoading.value = true;
+          aiLoaded.value = false;
+          // 先刷新持仓数据
+          await fetchPortfolio();
+          try {
+            const res = await fetch(`${API}/ai/advice`);
+            advice.value = await res.json();
+            aiLoaded.value = true;
+          } catch (e) {
+            console.error('获取 AI 建议失败', e);
+            advice.value = { buy_advices: [], sell_advices: [], summary: '请求失败，请重试' };
+            aiLoaded.value = true;
+          } finally {
+            aiLoading.value = false;
+          }
+        }
+
+        async function fetchHistory() {
+          try {
+            const res = await fetch(`${API}/trade/history?limit=50`);
+            history.value = await res.json();
+          } catch (e) { console.error('获取历史失败', e); }
+        }
+
+        async function refreshPortfolio() {
+          loading.value = true;
+          try {
+            await Promise.all([fetchAccount(), fetchPortfolio(), fetchHistory()]);
+          } finally {
+            loading.value = false;
+          }
+        }
+
+        // ---- 现金编辑 ----
+        function startEditCash() {
+          cashEditValue.value = parseFloat(account.value.cash_balance) || 0;
+          editingCash.value = true;
+          nextTick(() => { cashInput.value?.focus?.(); });
+        }
+
+        async function saveCash() {
+          const val = cashEditValue.value;
+          if (val == null || val < 0) return;
+          try {
+            const res = await fetch(`${API}/account/`, {
+              method: 'PUT',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ cash_balance: val }),
+            });
+            if (res.ok) {
+              account.value = await res.json();
+              editingCash.value = false;
+            }
+          } catch (e) { console.error('更新余额失败', e); }
+        }
+
+        function cancelEditCash() {
+          editingCash.value = false;
+        }
+
+        // ---- 入账 ----
+        async function submitBookTrade() {
+          if (!bookForm.selectedEtf || !bookForm.price || !bookForm.quantity) {
+            bookMessage.value = '请完整填写基金、价格和数量';
+            bookError.value = true;
+            return;
+          }
+          bookLoading.value = true;
+          bookMessage.value = '';
+          const selected = etfWhitelist.value.find(e => e.code === bookForm.selectedEtf);
+          try {
+            const res = await fetch(`${API}/trade/book`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                action_type: bookForm.action_type,
+                etf_code: bookForm.selectedEtf,
+                etf_name: selected?.name || bookForm.selectedEtf,
+                price: bookForm.price,
+                quantity: bookForm.quantity,
+                reason: bookForm.reason || undefined,
+              }),
+            });
+            const data = await res.json();
+            if (res.ok) {
+              bookMessage.value = data.message || '入账成功';
+              bookError.value = false;
+              bookForm.selectedEtf = '';
+              bookForm.price = null;
+              bookForm.quantity = null;
+              bookForm.reason = '';
+              await refreshPortfolio();
+            } else {
+              bookMessage.value = data.detail || '入账失败';
+              bookError.value = true;
+            }
+          } catch (e) {
+            bookMessage.value = '网络错误';
+            bookError.value = true;
+          } finally {
+            bookLoading.value = false;
+          }
+        }
+
+        // ---- Tab 切换 ----
+        function switchTab(key) {
+          activeTab.value = key;
+          if (key === 'portfolio') refreshPortfolio();
+          if (key === 'history') fetchHistory();
+        }
+
+        // ---- 工具函数 ----
+        function formatDate(d) {
+          if (!d) return '';
+          return new Date(d).toLocaleString('zh-CN');
+        }
+
+        function priceCell(val) {
+          if (val == null || val === 'None') return '--';
+          return '¥' + Number(val).toFixed(3);
+        }
+
+        function fmtNum(val) {
+          if (val == null) return '--';
+          return Number(val).toLocaleString?.() || String(val);
+        }
+
+        // ---- 初始化（不触发 AI） ----
+        onMounted(async () => {
+          await Promise.all([fetchAccount(), fetchWhitelist()]);
+        });
+
+        return {
+          activeTab, tabs, switchTab,
+          loading, aiLoading, aiLoaded,
+          account, portfolio, advice, history, etfWhitelist,
+          editingCash, cashEditValue, cashInput,
+          startEditCash, saveCash, cancelEditCash,
+          bookForm, bookLoading, bookMessage, bookError,
+          onEtfSelect, submitBookTrade,
+          refreshPortfolio, fetchAdvice,
+          formatDate, priceCell, fmtNum,
+        };
+      }
+    }).mount('#app');
+  </script>
+</body>
+</html>

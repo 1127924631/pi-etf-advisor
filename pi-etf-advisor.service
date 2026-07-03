@@ -1,0 +1,39 @@
+[Unit]
+Description=Pi-ETF-Advisor AI Stock Analysis Service
+After=network.target
+
+[Service]
+Type=simple
+# ------------------------------------------------------------------
+# 用户配置：请根据服务器发行版调整
+#   Ubuntu/Debian → www-data
+#   CentOS/RHEL   → nginx 或新建专用用户 pi-etf
+#   通用做法      → useradd -r -s /usr/sbin/nologin pi-etf 然后填 pi-etf
+# ------------------------------------------------------------------
+User=pi-etf
+Group=pi-etf
+
+WorkingDirectory=/opt/pi-etf-advisor
+ExecStart=/opt/pi-etf-advisor/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+
+# 从 .env 文件加载环境变量
+EnvironmentFile=/opt/pi-etf-advisor/.env
+
+# 日志
+StandardOutput=journal
+StandardError=journal
+
+# 安全加固（适应不同 Linux 发行版）
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/pi-etf-advisor
+
+# 资源限制（可选）
+# LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
